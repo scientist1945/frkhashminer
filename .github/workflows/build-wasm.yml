@@ -2,7 +2,7 @@ name: Build FRKHash WebAssembly
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, frkhash ]
   workflow_dispatch:
 
 jobs:
@@ -23,9 +23,8 @@ jobs:
       - name: Compile FRKHash to WebAssembly
         run: |
           mkdir -p dist
-          HEADER_DIR=$(find . -path "*/frkhash/frkhash.hpp" -exec dirname {} \; | head -n 1)
-          INCLUDE_ROOT=$(dirname "$HEADER_DIR")
-          SRC_FILES=$(find . -type f \( -name "frkhash.cpp" -o -name "keccak.cpp" -o -name "keccakf800.cpp" -o -name "keccakf1600.cpp" \) ! -path "./build/*")
+          INCLUDE_ROOT=./frkhash/include
+          SRC_FILES=$(find ./frkhash/lib -type f \( -name "*.cpp" -o -name "*.c" \))
 
           echo "INCLUDE_ROOT=$INCLUDE_ROOT"
           echo "SRC_FILES=$SRC_FILES"
