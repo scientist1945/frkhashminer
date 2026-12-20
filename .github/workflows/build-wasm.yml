@@ -1,0 +1,51 @@
+name: Build FRKHash WebAssembly
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Compile FRKHash to WebAssembly
+        run: |
+          mkdir -p dist
+          HEADER_DIR=$(find . -path "*/frkhash/frkhash.hpp" -exec dirname {} \; | head -n 1)
+          INCLUDE_ROOT=$(dirname "$HEADER_DIR")
+          SRC_FILES=$(find . -type f \( -name "frkhash.cpp" -o -name "keccak.cpp" -o -name "keccakf800.cpp" -o -name "keccakf1600.cpp" \) ! -path "./build/*")
+
+          echo "INCLUDE_ROOT=$INCLUDE_ROOT"
+          echo "SRC_FILES=$SRC_FILES"
+
+          emcc wasm_bridge.cpp $SRC_FILES -O3 -std=c++17 \
+            -I"$INCLUDE_ROOT" \
+            -s WASM=1 \
+            -s ALLOW_MEMORY_GROWTH=0 \
+            -s INITIAL_MEMORY=2097152 \
+            -s EXPORTED_FUNCTIONS='["_mine_batch", "_malloc", "_free"]' \
+            -s EXPORTED_RUNTIME_METHODS='["HEAPU8", "HEAPU64"]' \
+            -o dist/frkhash-core.js
+
+      - name: Create ZIP package
+        run: |
+          cd dist
+          zip -r ../frkhash-wasm.zip frkhash-core.js frkhash-core.wasm
+
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frkhash-wasm
+          path: frkhash-wasm.zip
