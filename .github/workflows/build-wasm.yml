@@ -21,7 +21,32 @@ jobs:
           version: latest
 
       - name: Compile FRKHash to WebAssembly
-        run: mkdir -p dist build_obj INCLUDE_ROOT=./frkhash/include C_FILES=$(find ./frkhash/lib -type f -name "*.c") CPP_FILES=$(find ./frkhash/lib -type f -name "*.cpp") OBJS="" for f in $C_FILES; do obj="build_obj/$(basename "$f" .c).o" emcc "$f" -O3 -I"$INCLUDE_ROOT" -c -o "$obj" OBJS="$OBJS $obj" done for f in wasm_bridge.cpp $CPP_FILES; do obj="build_obj/$(basename "$f" .cpp).o" em++ "$f" -O3 -std=c++17 -I"$INCLUDE_ROOT" -c -o "$obj" OBJS="$OBJS $obj" done em++ $OBJS -O3 \ -s WASM=1 \ -s ALLOW_MEMORY_GROWTH=0 \ -s INITIAL_MEMORY=2097152 \ -s EXPORTED_FUNCTIONS='["_mine_batch", "_malloc", "_free"]' \ -s EXPORTED_RUNTIME_METHODS='["HEAPU8", "HEAPU64"]' \ -o dist/frkhash-core.js
+        run: |
+          mkdir -p dist build_obj
+          INCLUDE_ROOT=./frkhash/include
+          C_FILES=$(find ./frkhash/lib -type f -name "*.c")
+          CPP_FILES=$(find ./frkhash/lib -type f -name "*.cpp")
+
+          OBJS=""
+          for f in $C_FILES; do
+            obj="build_obj/$(basename "$f" .c).o"
+            emcc "$f" -O3 -I"$INCLUDE_ROOT" -c -o "$obj"
+            OBJS="$OBJS $obj"
+          done
+
+          for f in wasm_bridge.cpp $CPP_FILES; do
+            obj="build_obj/$(basename "$f" .cpp).o"
+            em++ "$f" -O3 -std=c++17 -I"$INCLUDE_ROOT" -c -o "$obj"
+            OBJS="$OBJS $obj"
+          done
+
+          em++ $OBJS -O3 \
+            -s WASM=1 \
+            -s ALLOW_MEMORY_GROWTH=0 \
+            -s INITIAL_MEMORY=2097152 \
+            -s EXPORTED_FUNCTIONS='["_mine_batch", "_malloc", "_free"]' \
+            -s EXPORTED_RUNTIME_METHODS='["HEAPU8", "HEAPU64"]' \
+            -o dist/frkhash-core.js
 
       - name: Create ZIP package
         run: |
