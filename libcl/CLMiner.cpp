@@ -1,4 +1,3 @@
-
 /* Copyright (C) 1883 Thomas Edison - All Rights Reserved
  * You may use, distribute and modify this code under the
  * terms of the GPLv3 license, which unfortunately won't be
@@ -253,85 +252,136 @@ struct SearchResults {
     uint32_t abort;
 };
 
-//const static uint32_t zerox3[3] = {0, 0, 0};
-
 void CLMiner::workLoop() {
     // Memory for zero-ing buffers. Cannot be static or const because crashes on macOS.
     uint32_t zerox3[3] = {0, 0, 0};
 
     uint64_t startNonce = 0;
+    uint64_t baseNonce = 0;
 
     // The work package currently processed by GPU.
     WorkPackage current;
     current.header = h256();
-    
+
     if (!initDevice())
         return;
 
+    // Initialize OpenCL context and build kernel once instead of every iteration
+    for (uint32_t j = 0; j < nStreams; j++) {
+        if (!initEpoch_frk(j))
+            return;
+        m_abortqueue.push_back(cl::CommandQueue(m_context[0], m_device));
+    }
+
     try {
         while (!shouldStop()) {
-	  for (uint32_t j = 0; j < nStreams; j++) {
-            // Read results.
-            SearchResults results;
-
-            if (m_queue.size())
-            {
-                // no need to read the abort flag.
-                m_queue[j].enqueueReadBuffer(m_searchBuffer[j], CL_TRUE,
-                    offsetof(SearchResults, count), 2 * sizeof(results.count), (void*)&results.count);
-                if (results.count)
-                {
-                    if (results.count > c_maxSearchResults) {
-                        results.count = c_maxSearchResults;
-                    }
-                    cnote << "RECEIVED RESULTS: " << results.count;
-                    m_queue[j].enqueueReadBuffer(m_searchBuffer[j], CL_TRUE, 0, results.count * sizeof(results.rslt[0]), (void*)&results);
-
-                    // Reset search count if any solution found.
-                    m_queue[j].enqueueWriteBuffer(m_searchBuffer[j], CL_FALSE, offsetof(SearchResults, count), sizeof(results.count), zerox3);                    
-                }
-                // clean the solution hash count
-		m_queue[j].enqueueWriteBuffer(m_searchBuffer[j], CL_FALSE, offsetof(SearchResults, hashCount), sizeof(results.hashCount), zerox3);
-            }
-            else
+            for (uint32_t j = 0; j < nStreams; j++) {
+                // 1. Read results from the previous batch
+                SearchResults results;
                 results.count = 0;
+                results.hashCount = 0;
 
-            // Wait for work or 3 seconds (whichever the first)
-            WorkPackage w = work();
-            if (!w) {
-                m_hung_miner.store(false);
-                unique_lock<mutex> l(miner_work_mutex);
-                m_new_work_signal.wait_for(l, chrono::seconds(3));
-                continue;
-            }
+                if (m_queue.size() && current) {
+                    // no need to read the abort flag.
+                    m_queue[j].enqueueReadBuffer(
+                        m_searchBuffer[j], CL_TRUE,
+                        offsetof(SearchResults, count),
+                        2 * sizeof(results.count),
+                        (void*)&results.count
+                    );
 
+                    if (results.count) {
+                        if (results.count > c_maxSearchResults) {
+                            results.count = c_maxSearchResults;
+                        }
+                        cnote << "RECEIVED RESULTS: " << results.count;
+                        m_queue[j].enqueueReadBuffer(
+                            m_searchBuffer[j], CL_TRUE, 0,
+                            results.count * sizeof(results.rslt[0]),
+                            (void*)&results
+                        );
 
-            if (current.header != w.header) current = w;
-            m_abortqueue.clear();
+                        // Reset search count if any solution found.
+                        m_queue[j].enqueueWriteBuffer(
+                            m_searchBuffer[j], CL_FALSE,
+                            offsetof(SearchResults, count),
+                            sizeof(results.count), zerox3
+                        );
+                    }
 
-            if (!initEpoch_frk(j))
-                    break;  // This will simply exit the thread
+                    // clean the solution hash count
+                    m_queue[j].enqueueWriteBuffer(
+                        m_searchBuffer[j], CL_FALSE,
+                        offsetof(SearchResults, hashCount),
+                        sizeof(results.hashCount), zerox3
+                    );
+                }
 
-            m_abortqueue.push_back(cl::CommandQueue(m_context[0], m_device));
+                // 2. Report results BEFORE overwriting 'current'
+                if (results.count > 0 && current) {
+                    for (uint32_t i = 0; i < results.count; i++) {
+                        uint64_t nonce = current.startNonce + results.rslt[i].gid;
+                        if (nonce != m_lastNonce) {
+                            m_lastNonce = nonce;
+                            Farm::f().submitProof(
+                                Solution{nonce, h256(), current, chrono::steady_clock::now(), m_index}
+                            );
+                            ReportSolution(current.header, nonce);
+                        }
+                    }
+                }
 
-            w = current;
+                if (results.hashCount > 0) {
+                    updateHashRate(m_deviceDescriptor.clGroupSize, results.hashCount);
+                }
 
-            startNonce = startNonce ? startNonce : w.startNonce;
+                // 3. Wait for work or 3 seconds (whichever is first)
+                WorkPackage w = work();
+                if (!w) {
+                    // Reset state on disconnect so the new Extranonce is picked up cleanly
+                    current.header = h256();
+                    current.job.clear();
+                    baseNonce = 0;
+                    startNonce = 0;
+                    m_hung_miner.store(false);
+                    unique_lock<mutex> l(miner_work_mutex);
+                    m_new_work_signal.wait_for(l, chrono::seconds(3));
+                    continue;
+                }
 
-            // Update header
-            m_queue[j].enqueueWriteBuffer(m_header[j], CL_FALSE, 0, w.header.size, w.header.data());
+                // 4. Detect new block, new job, or new Extranonce after reconnect
+                bool isNewWork = (current.header != w.header) ||
+                                 (current.job != w.job) ||
+                                 (baseNonce != w.startNonce);
 
-            // zero the result count
-            m_queue[j].enqueueWriteBuffer(m_searchBuffer[j], CL_FALSE, offsetof(SearchResults, count), sizeof(zerox3), zerox3);
-            // Upper 64 bits of the boundary.
-            const uint64_t target = (uint64_t)(u64)((u256)w.boundary >> 192);
-            assert(target > 0);
-		
-            m_searchKernel.setArg(1, m_header[j]);
-            m_searchKernel.setArg(2, startNonce);
-            m_searchKernel.setArg(3, target);
+                if (isNewWork) {
+                    current = w;
+                    baseNonce = w.startNonce;
+                    startNonce = w.startNonce;
+                    m_lastNonce = 0;
+
+                    // Update header in GPU memory
+                    m_queue[j].enqueueWriteBuffer(
+                        m_header[j], CL_FALSE, 0, w.header.size, w.header.data()
+                    );
+                }
+
+                // Zero the result count and abort flag
+                m_queue[j].enqueueWriteBuffer(
+                    m_searchBuffer[j], CL_FALSE,
+                    offsetof(SearchResults, count),
+                    sizeof(zerox3), zerox3
+                );
+
+                // Upper 64 bits of the boundary.
+                const uint64_t target = (uint64_t)(u64)((u256)w.boundary >> 192);
+                assert(target > 0);
+
+                m_searchKernel.setArg(1, m_header[j]);
+                m_searchKernel.setArg(2, startNonce);
+                m_searchKernel.setArg(3, target);
 #ifdef DEV_BUILD
-            if (g_logOptions & LOG_SWITCH)
+                if (g_logOptions & LOG_SWITCH)
                     cnote << "Switch time: "
                           << chrono::duration_cast<chrono::microseconds>(chrono::steady_clock::now() -
                                                                          m_workSwitchStart)
@@ -339,47 +389,31 @@ void CLMiner::workLoop() {
                           << " us.";
 #endif
 
-
-            float hr = RetrieveHashRate();
+                float hr = RetrieveHashRate();
 #ifdef CL_TARGET_BATCH_TIME_DOUBLE
-            if (hr > 1e7)
-                m_block_multiple = uint32_t(hr * CL_TARGET_BATCH_TIME_DOUBLE / m_deviceDescriptor.clGroupSize);
+                if (hr > 1e7)
+                    m_block_multiple = uint32_t(hr * CL_TARGET_BATCH_TIME_DOUBLE / m_deviceDescriptor.clGroupSize);
 #else
-            if (hr > 1e7)
-                m_block_multiple = uint32_t(hr * CL_TARGET_BATCH_TIME / m_deviceDescriptor.clGroupSize);
+                if (hr > 1e7)
+                    m_block_multiple = uint32_t(hr * CL_TARGET_BATCH_TIME / m_deviceDescriptor.clGroupSize);
 #endif
-            uint32_t batch_blocks = m_deviceDescriptor.clGroupSize * m_block_multiple;
+                uint32_t batch_blocks = m_deviceDescriptor.clGroupSize * m_block_multiple;
 
-            // Run the kernel.
+                // 5. Run the kernel and store the exact startNonce used for this batch
+                current.startNonce = startNonce;
+                m_hung_miner.store(false);
+                m_queue[j].enqueueNDRangeKernel(
+                    m_searchKernel, cl::NullRange, batch_blocks, m_deviceDescriptor.clGroupSize
+                );
 
-            m_hung_miner.store(false);
-            m_queue[j].enqueueNDRangeKernel(m_searchKernel, cl::NullRange, batch_blocks, m_deviceDescriptor.clGroupSize);
-
-            // Report results while the kernel is running.
-            if (results.count > c_maxSearchResults)
-                results.count = c_maxSearchResults;
-            for (uint32_t i = 0; i < results.count; i++) {
-		uint64_t nonce = current.startNonce + results.rslt[i].gid;
-
-		if (nonce != m_lastNonce)
-		{
-			m_lastNonce = nonce;
-			Farm::f().submitProof(Solution{nonce, h256(), current, chrono::steady_clock::now(), m_index});
-			ReportSolution(current.header, nonce);
-		}
-
-            }
-            
-            current = w; // kernel now processing newest work
-            current.startNonce = startNonce;
-            // Increase start nonce for following kernel execution.
-            startNonce += batch_blocks;
-            // Report hash count
-            updateHashRate(m_deviceDescriptor.clGroupSize, results.hashCount);
-	  } //for
+                // Increase start nonce for following kernel execution.
+                startNonce += batch_blocks;
+            } // for
         } // while
 
-        if (m_queue.size()) for (uint32_t j = 0; j < nStreams; j++) m_queue[j].finish();
+        if (m_queue.size())
+            for (uint32_t j = 0; j < nStreams; j++)
+                m_queue[j].finish();
 
         free_buffers();
         m_abortMutex.unlock();
