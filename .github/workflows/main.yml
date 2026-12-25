@@ -25,15 +25,16 @@ jobs:
           cmake .. -G "Visual Studio 17 2022" -A x64 `
             -DETHASHCL=ON -DETHASHCUDA=OFF -DETHASHCPU=ON -DAPICORE=ON
 
-          # 2. Parchar hunter_setup_msvc.cmake ampliando el límite superior de MSVC_VERSION a 2000
+          # 2. Parchar el bloque else() de hunter_setup_msvc.cmake
           $hunterFile = Get-ChildItem -Path "C:\.hunter" -Recurse -Filter "hunter_setup_msvc.cmake" | Select-Object -First 1
           if ($hunterFile) {
             Write-Host "Patching $($hunterFile.FullName)"
             $content = Get-Content $hunterFile.FullName -Raw
-            $content = $content -replace "(LESS|LESS_EQUAL|GREATER)\s+19[23][1-9]", '$1 2000'
-            $content = $content -replace "(LESS|LESS_EQUAL|GREATER)\s+1930", '$1 2000'
+            $content = $content.Replace(
+              'hunter_internal_error("Unexpected MSVC_VERSION: ''${MSVC_VERSION}''")',
+              "set(HUNTER_MSVC_VERSION `"16`")`n      set(HUNTER_MSVC_YEAR `"2019`")"
+            )
             Set-Content -Path $hunterFile.FullName -Value $content
-            Get-Content $hunterFile.FullName | Select-Object -Index (69..94)
           }
 
           # 3. Re-ejecutar CMake limpio con Hunter parchado
