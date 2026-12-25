@@ -1,0 +1,45 @@
+name: Build frkminer (Windows x64)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake (OpenCL + CPU)
+        shell: cmd
+        run: |
+          mkdir build
+          cd build
+          cmake .. -G "Visual Studio 17 2022" -A x64 ^
+            -DETHASHCL=ON ^
+            -DETHASHCUDA=OFF ^
+            -DETHASHCPU=ON ^
+            -DAPICORE=ON
+
+      - name: Build Release
+        shell: cmd
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Package executable
+        shell: pwsh
+        run: |
+          mkdir release_out
+          Get-ChildItem -Path build -Recurse -Filter "*.exe" | Where-Object { $_.FullName -match "Release" } | Copy-Item -Destination release_out\
+          Get-ChildItem -Path build -Recurse -Filter "*.dll" | Where-Object { $_.FullName -match "Release" } | Copy-Item -Destination release_out\
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frkminer-windows-x64
+          path: release_out/
