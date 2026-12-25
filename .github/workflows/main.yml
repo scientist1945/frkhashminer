@@ -15,7 +15,7 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Configure CMake (patch Hunter for MSVC 1944)
+      - name: Configure CMake (patch Hunter for MSVC 1944 & Boost URL)
         shell: pwsh
         run: |
           mkdir build -Force
@@ -25,7 +25,7 @@ jobs:
           cmake .. -G "Visual Studio 17 2022" -A x64 `
             -DETHASHCL=ON -DETHASHCUDA=OFF -DETHASHCPU=ON -DAPICORE=ON
 
-          # 2. Parchar el bloque else() de hunter_setup_msvc.cmake
+          # 2. Parchar hunter_setup_msvc.cmake para MSVC 1944
           $hunterFile = Get-ChildItem -Path "C:\.hunter" -Recurse -Filter "hunter_setup_msvc.cmake" | Select-Object -First 1
           if ($hunterFile) {
             Write-Host "Patching $($hunterFile.FullName)"
@@ -37,7 +37,16 @@ jobs:
             Set-Content -Path $hunterFile.FullName -Value $content
           }
 
-          # 3. Re-ejecutar CMake limpio con Hunter parchado
+          # 3. Reemplazar la URL muerta de boostorg.jfrog.io por archives.boost.io
+          $boostFiles = Get-ChildItem -Path "C:\.hunter" -Recurse -Filter "hunter.cmake" | Where-Object { $_.FullName -match "Boost" }
+          foreach ($bf in $boostFiles) {
+            Write-Host "Patching Boost URL in $($bf.FullName)"
+            $bcontent = Get-Content $bf.FullName -Raw
+            $bcontent = $bcontent.Replace("https://boostorg.jfrog.io/artifactory/main/release", "https://archives.boost.io/release")
+            Set-Content -Path $bf.FullName -Value $bcontent
+          }
+
+          # 4. Re-ejecutar CMake limpio con Hunter parchado
           Remove-Item -Recurse -Force *
           cmake .. -G "Visual Studio 17 2022" -A x64 `
             -DETHASHCL=ON -DETHASHCUDA=OFF -DETHASHCPU=ON -DAPICORE=ON
